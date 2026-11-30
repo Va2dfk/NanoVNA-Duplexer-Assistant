@@ -123,3 +123,16 @@ def test_final_validation_uses_measured_return_loss() -> None:
     result = final_validation(notch, notch, 80, 78, 1.0, 1.1, True, DriftTracker().result(), True, return_loss_db=20.0)
     assert result.return_loss is not None and result.return_loss.status == "VERT"
     assert abs(result.vswr - 1.222) < 0.01
+
+
+def test_nearest_notch_follows_tuned_cavity_not_deepest() -> None:
+    from rf.notch_detector import NotchMeasurement, nearest_notch
+
+    # Cas reel du cote HIGH: creux le plus profond a 437,2 (cavite pas encore reglee), cible 442,2.
+    notches = [
+        NotchMeasurement(437.2, -45.4, 26),
+        NotchMeasurement(442.3, -44.4, 42),
+        NotchMeasurement(441.4, -41.9, 39),
+        NotchMeasurement(442.0, -3.0, 41),  # petite ondulation: ignoree
+    ]
+    assert nearest_notch(notches, 442.2).frequency_mhz == 442.3

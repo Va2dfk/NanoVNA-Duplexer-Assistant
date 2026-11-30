@@ -76,15 +76,14 @@ class NanoVNADevice(VNADevice):
         center_hz = round(center_mhz * 1_000_000)
         start_hz = center_hz - half_span_hz
         stop_hz = center_hz + half_span_hz
-        if self.configure_sweep:
-            points = min(points, self.max_points or points)
-            # L'ecran du NanoVNA ne suit pas `scan`: on relit sa plage (elle peut etre changee sur
-            # l'appareil) et on lui redonne celle de l'application si elle differe.
-            wanted = f"{start_hz} {stop_hz} {points}"
-            if self._command("sweep", timeout=self.timeout) != [wanted]:
-                self._command(f"sweep {wanted}", timeout=self.timeout)
-            # `sweep` change seulement la plage: un `data 1` lu juste apres melange ancien et nouveau
-            # balayage (~2 s pour 101 points). `scan` bloque jusqu'a la fin et renvoie ce balayage.
+        points = min(points, self.max_points or points)
+        wanted = f"{start_hz} {stop_hz} {points}"
+        # On relit la plage de l'ecran (elle peut etre changee sur l'appareil) et on lui redonne la notre.
+        if self.configure_sweep and self._command("sweep", timeout=self.timeout) != [wanted]:
+            self._command(f"sweep {wanted}", timeout=self.timeout)
+            # Juste apres un changement, `data 1` melangerait ancien et nouveau balayage (~2 s pour
+            # 101 points): `scan` bloque jusqu'a la fin et renvoie ce balayage. On ne l'utilise qu'ici,
+            # car chaque `scan` met l'ecran en pause et l'empeche de finir de dessiner sa courbe.
             frequencies_hz, s21_data = self._scan(start_hz, stop_hz, points, outmask=5)
             actual_points = int(s21_data.values.size)
         else:

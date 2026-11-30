@@ -26,6 +26,14 @@ def detect_deepest_notch(frequencies_mhz: np.ndarray, s21_db: np.ndarray) -> Not
     )
 
 
+def nearest_notch(notches: list[NotchMeasurement], target_mhz: float, max_below_deepest_db: float = 20.0) -> NotchMeasurement:
+    """Creux le plus proche de la cible, pour suivre la cavite qu'on regle au lieu du creux le plus
+    profond. Les petites ondulations (plus de 20 dB au-dessus du creux le plus profond) sont ignorees."""
+    deepest_db = min(notch.depth_db for notch in notches)
+    real_notches = [notch for notch in notches if notch.depth_db <= deepest_db + max_below_deepest_db]
+    return min(real_notches, key=lambda notch: abs(notch.frequency_mhz - target_mhz))
+
+
 def detect_local_notches(
     frequencies_mhz: np.ndarray,
     s21_db: np.ndarray,

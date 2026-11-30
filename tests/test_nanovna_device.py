@@ -20,18 +20,24 @@ def test_configured_sweep_reads_scan_result_not_stale_data() -> None:
             return []
         if command.startswith("scan"):
             return [f"{441_000_000 + i * 70_000} 0.5 0.0" for i in range(101)]
-        return ["0.000001 0.0"] * 101  # ancien balayage: ne doit jamais etre lu
+        if command == "frequencies":
+            return [str(441_000_000 + i * 70_000) for i in range(101)]
+        return ["0.25 0.0"] * 101  # `data 1`: balayage continu de l'ecran
 
     device._command = fake_command
     device._ensure_connected = lambda: None
     frequencies_mhz, s21_db = device.sweep_s21(444.5, 7_000, 101)
 
+    # Plage changee: `scan` donne tout de suite un balayage propre de la nouvelle plage.
     assert sent == ["sweep", "sweep 441000000 448000000 101", "scan 441000000 448000000 101 5", "resume"]
-    device.sweep_s21(444.5, 7_000, 101)  # ecran deja sur la bonne plage: pas reconfigure
-    assert sent[4:] == ["sweep", "scan 441000000 448000000 101 5", "resume"]
     assert frequencies_mhz.size == 101
     assert np.isclose(frequencies_mhz[0], 441.0) and np.isclose(frequencies_mhz[-1], 448.0)
     assert np.allclose(s21_db, 20 * np.log10(0.5), atol=0.01)
+
+    # Meme plage: on lit le balayage de l'ecran sans le mettre en pause (pas de `scan`).
+    _, s21_db = device.sweep_s21(444.5, 7_000, 101)
+    assert sent[4:] == ["sweep", "data 1", "frequencies"]
+    assert np.allclose(s21_db, 20 * np.log10(0.25), atol=0.01)
 
 
 def test_if_bandwidth_sends_divider_not_hz() -> None:

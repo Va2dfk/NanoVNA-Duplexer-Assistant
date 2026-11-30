@@ -40,7 +40,7 @@ from rf.ai_tuning_assistant import AITuningAssistant
 from rf.coupling_advisor import analyze_coupling
 from rf.duplexer_rules import evaluate_notch
 from rf.calibration import CalibrationManager, CalibrationState
-from rf.notch_detector import detect_deepest_notch, detect_local_notches
+from rf.notch_detector import detect_deepest_notch, detect_local_notches, nearest_notch
 from rf.profile_advisor import (
     UnknownDuplexerInput,
     assess_profile_match,
@@ -95,6 +95,7 @@ class DashboardWindow(QMainWindow):
         self.after_curve: tuple[np.ndarray, np.ndarray] | None = None
         self.last_validation: FinalValidation | None = None
         self.last_return_loss_db: float | None = None
+        self.last_s11_at = 0.0
         # Perte mesuree au marqueur de passage; gardee quand ce marqueur sort de la vue (zoom sur le notch).
         self.last_pass_loss_db: float | None = None
         self.ai_assistant = AITuningAssistant()
@@ -1042,11 +1043,21 @@ class DashboardWindow(QMainWindow):
             return
         self.last_frequencies_mhz = frequencies_mhz
         self.last_s21_db = s21_db
-        self.last_return_loss_db = self._measure_return_loss(center_mhz, span_khz) if self.vswr_checkbox.isChecked() else None
+        if not self.vswr_checkbox.isChecked():
+            self.last_return_loss_db = None
+        elif time.monotonic() - self.last_s11_at >= 5.0:
+            # Chaque scan S11 met l'ecran du NanoVNA en pause: au plus une mesure toutes les 5 s.
+            self.last_s11_at = time.monotonic()
+            self.last_return_loss_db = self._measure_return_loss(center_mhz, span_khz)
         self._update_markers(frequencies_mhz, s21_db)
 
-        notch = detect_deepest_notch(frequencies_mhz, s21_db)
         notches = detect_local_notches(frequencies_mhz, s21_db)
+        # En mode HIGH / LOW / isolation on suit le creux de la cavite reglee (le plus proche de la cible);
+        # le plus profond peut etre une autre cavite encore loin et faisait sauter l'affichage.
+        if self.measure_mode_combo.currentData() == "free":
+            notch = detect_deepest_notch(frequencies_mhz, s21_db)
+        else:
+            notch = nearest_notch(notches, target_mhz)
         result = evaluate_notch(target_mhz, notch.frequency_mhz)
         self._update_rf_validation(frequencies_mhz, s21_db)
         self._update_ai_assistant(frequencies_mhz, s21_db)
@@ -1054,7 +1065,7 @@ class DashboardWindow(QMainWindow):
         self.s21_curve.setData(frequencies_mhz, s21_db)
         self.target_line.setValue(target_mhz)
         self.notch_line.setValue(notch.frequency_mhz)
-        self._update_secondary_notch_lines(notches[1:])
+        self._update_secondary_notch_lines([other for other in notches if other.index != notch.index])
 
         if self.mode == "nanovna" and not self.configure_sweep_checkbox.isChecked():
             self.plot.setXRange(float(frequencies_mhz[0]), float(frequencies_mhz[-1]), padding=0.0)
