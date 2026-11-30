@@ -95,6 +95,8 @@ class DashboardWindow(QMainWindow):
         self.after_curve: tuple[np.ndarray, np.ndarray] | None = None
         self.last_validation: FinalValidation | None = None
         self.last_return_loss_db: float | None = None
+        # Perte mesuree au marqueur de passage; gardee quand ce marqueur sort de la vue (zoom sur le notch).
+        self.last_pass_loss_db: float | None = None
         self.ai_assistant = AITuningAssistant()
         self.calibration_manager = CalibrationManager()
         self.software_reference = SoftwareReferenceCalibration()
@@ -775,6 +777,7 @@ class DashboardWindow(QMainWindow):
 
     def _apply_measure_mode(self) -> None:
         mode = self.measure_mode_combo.currentData()
+        self.last_pass_loss_db = None  # autre branchement: l'ancienne perte de passage ne vaut plus
         low, high = self._marker_frequencies()
         texts = {
             "free": "",
@@ -809,6 +812,8 @@ class DashboardWindow(QMainWindow):
                 text = f"{frequency:.3f} MHz\n{value_db:.1f} dB"
                 if role:
                     verdict = evaluate_duplexer_point(role, value_db, thresholds)
+                    if role == "pass":
+                        self.last_pass_loss_db = verdict.value
                     text += f" - {verdict.message}"
                     color = STATUS_COLORS.get(verdict.status, color)
             label.setText(text)
@@ -1082,7 +1087,12 @@ class DashboardWindow(QMainWindow):
         isolation = estimate_isolation_from_notch(notch_analysis.depth_db)
         if getattr(self.vna, "scenario", "") == "isolation faible":
             isolation = min(isolation, 48.0)
-        insertion_tx = max(0.0, -float(np.nanmax(s21_db)))
+        # Le point le plus haut de la vue n'est une perte de passage que si le passage est visible:
+        # en mode HIGH / LOW on prend la valeur au marqueur de passage.
+        if self.last_pass_loss_db is not None:
+            insertion_tx = self.last_pass_loss_db
+        else:
+            insertion_tx = max(0.0, -float(np.nanmax(s21_db)))
         if getattr(self.vna, "scenario", "") == "insertion loss trop elevee":
             insertion_tx = max(insertion_tx, 3.2)
         insertion_rx = max(0.0, insertion_tx + (0.4 if getattr(self.vna, "scenario", "") == "insertion loss trop elevee" else 0.1))
