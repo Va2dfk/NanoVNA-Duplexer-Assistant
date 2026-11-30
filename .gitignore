@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.pyc
+
+# Fichiers compiles (se regenerent avec scripts/build_exe.ps1 et build_setup.ps1)
+build/
+dist/
+installer-output/
+package/
+*.zip
+
+# Donnees de l'utilisateur: rapports de mesure et calibrations propres au NanoVNA et aux cables
+reports/
+calibrations/

@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+import numpy as np
+
+from nanovna.nanovna_device import NanoVNADevice
+
+
+def test_configured_sweep_reads_scan_result_not_stale_data() -> None:
+    device = NanoVNADevice(configure_sweep=True)
+    sent: list[str] = []
+
+    device_range = ["438200000 448200000 101"]  # plage changee a la main sur le NanoVNA
+
+    def fake_command(command: str, timeout: float) -> list[str]:
+        sent.append(command)
+        if command == "sweep":
+            return list(device_range)
+        if command.startswith("sweep "):
+            device_range[0] = command.removeprefix("sweep ")
+            return []
+        if command.startswith("scan"):
+            return [f"{441_000_000 + i * 70_000} 0.5 0.0" for i in range(101)]
+        return ["0.000001 0.0"] * 101  # ancien balayage: ne doit jamais etre lu
+
+    device._command = fake_command
+    device._ensure_connected = lambda: None
+    frequencies_mhz, s21_db = device.sweep_s21(444.5, 7_000, 101)
+
+    assert sent == ["sweep", "sweep 441000000 448000000 101", "scan 441000000 448000000 101 5", "resume"]
+    device.sweep_s21(444.5, 7_000, 101)  # ecran deja sur la bonne plage: pas reconfigure
+    assert sent[4:] == ["sweep", "scan 441000000 448000000 101 5", "resume"]
+    assert frequencies_mhz.size == 101
+    assert np.isclose(frequencies_mhz[0], 441.0) and np.isclose(frequencies_mhz[-1], 448.0)
+    assert np.allclose(s21_db, 20 * np.log10(0.5), atol=0.01)
+
+
+def test_if_bandwidth_sends_divider_not_hz() -> None:
+    device = NanoVNADevice()
+    sent: list[str] = []
+
+    def fake_command(command: str, timeout: float) -> list[str]:
+        sent.append(command)
+        divider = int(command.split()[1])
+        return [f"bandwidth {divider} ({round(4000 / (divider + 1))}Hz)"]
+
+    device._command = fake_command
+    assert device.set_if_bandwidth(1000) == 1000
+    assert device.set_if_bandwidth(10) == 10
+    assert sent == ["bandwidth 3", "bandwidth 399"]

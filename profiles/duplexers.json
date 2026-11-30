@@ -1,0 +1,129 @@
+{
+  "profiles": [
+    {
+      "name": "Sinclair Q2220E",
+      "cavities": 4,
+      "type": "pass-notch",
+      "notch_threshold_db": 70,
+      "isolation_threshold_db": 80,
+      "insertion_loss_threshold_db": 1.5,
+      "frequency_tolerance_khz": 2,
+      "recommended_tuning_order": [
+        "TX notch 1",
+        "TX notch 2",
+        "RX notch 1",
+        "RX notch 2"
+      ]
+    },
+    {
+      "name": "Sinclair generique 4 cavites",
+      "cavities": 4,
+      "type": "band-pass/band-reject",
+      "notch_threshold_db": 65,
+      "isolation_threshold_db": 75,
+      "insertion_loss_threshold_db": 1.8,
+      "frequency_tolerance_khz": 2,
+      "recommended_tuning_order": [
+        "cavite 1",
+        "cavite 2",
+        "cavite 3",
+        "cavite 4"
+      ]
+    },
+    {
+      "name": "Celwave generique",
+      "cavities": 4,
+      "type": "pass-notch",
+      "notch_threshold_db": 65,
+      "isolation_threshold_db": 75,
+      "insertion_loss_threshold_db": 2.0,
+      "frequency_tolerance_khz": 2,
+      "recommended_tuning_order": [
+        "RX pass",
+        "RX notch",
+        "TX pass",
+        "TX notch"
+      ]
+    },
+    {
+      "name": "Wacom generique",
+      "cavities": 4,
+      "type": "pass-notch",
+      "notch_threshold_db": 65,
+      "isolation_threshold_db": 75,
+      "insertion_loss_threshold_db": 2.0,
+      "frequency_tolerance_khz": 2,
+      "recommended_tuning_order": [
+        "low side notch",
+        "high side notch",
+        "low side pass",
+        "high side pass"
+      ]
+    },
+    {
+      "name": "Telewave generique",
+      "cavities": 4,
+      "type": "pass-reject",
+      "notch_threshold_db": 70,
+      "isolation_threshold_db": 80,
+      "insertion_loss_threshold_db": 1.8,
+      "frequency_tolerance_khz": 2,
+      "recommended_tuning_order": [
+        "reject 1",
+        "reject 2",
+        "pass 1",
+        "pass 2"
+      ]
+    },
+    {
+      "name": "pass-notch 4 cavites",
+      "cavities": 4,
+      "type": "pass-notch",
+      "notch_threshold_db": 65,
+      "isolation_threshold_db": 70,
+      "insertion_loss_threshold_db": 2.0,
+      "frequency_tolerance_khz": 2,
+      "recommended_tuning_order": [
+        "1",
+        "2",
+        "3",
+        "4"
+      ]
+    },
+    {
+      "name": "pass-notch 6 cavites",
+      "cavities": 6,
+      "type": "pass-notch",
+      "notch_threshold_db": 75,
+      "isolation_threshold_db": 85,
+      "insertion_loss_threshold_db": 2.5,
+      "frequency_tolerance_khz": 1.5,
+      "recommended_tuning_order": [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6"
+      ]
+    },
+    {
+      "name": "JIESAI SGQ-450N (6 cavites UHF)",
+      "cavities": 6,
+      "type": "compact/mobile",
+      "notch_threshold_db": 75,
+      "isolation_threshold_db": 75,
+      "insertion_loss_threshold_db": 1.5,
+      "frequency_tolerance_khz": 2,
+      "recommended_tuning_order": [
+        "LOW cavite 1",
+        "LOW cavite 2",
+        "LOW cavite 3",
+        "HIGH cavite 1",
+        "HIGH cavite 2",
+        "HIGH cavite 3"
+      ],
+      "notes": "Fiche fabricant: 380-520 MHz, VSWR <= 1.35, 50 W max, connecteurs N femelle."
+    }
+  ]
+}
