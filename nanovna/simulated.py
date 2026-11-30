@@ -127,6 +127,15 @@ class SimulatedVNA(VNADevice):
         if self.calibration_error:
             raise RuntimeError("Erreur sauvegarde calibration simulee.")
 
+    def recall_calibration(self, slot: int) -> None:
+        self.calibration_active = True
+
+    def sweep_s11(self, center_mhz: float, span_khz: int, points: int = 101) -> tuple[np.ndarray, np.ndarray]:
+        half_span_mhz = span_khz / 2000.0
+        frequencies_mhz = np.linspace(center_mhz - half_span_mhz, center_mhz + half_span_mhz, points)
+        # Adaptation typique d'un duplexer bien regle: return loss ~20-24 dB (VSWR ~1.2).
+        return frequencies_mhz, -22.0 + 2.0 * np.sin((frequencies_mhz - center_mhz) * 3.0)
+
     def _capture_calibration_step(self, step: str) -> None:
         if self.calibration_error:
             raise RuntimeError(f"Erreur calibration simulee a l'etape {step}.")

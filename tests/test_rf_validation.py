@@ -104,3 +104,22 @@ def test_profile_thresholds_drive_status() -> None:
     assert result.isolation_tx_rx.status == "ROUGE"
     assert result.return_loss is None and result.vswr is None
     assert thresholds_from_profile({}) == Thresholds()
+
+
+def test_duplexer_point_verdicts() -> None:
+    from rf.validation import evaluate_duplexer_point
+
+    spec = Thresholds(notch_depth_db=75, isolation_min_db=75, insertion_loss_good_db=1.5, insertion_loss_warn_db=2.5)
+    assert evaluate_duplexer_point("notch", -78, spec).status == "VERT"
+    assert evaluate_duplexer_point("notch", -68, spec).status == "JAUNE"
+    assert evaluate_duplexer_point("notch", -40, spec).status == "ROUGE"
+    assert evaluate_duplexer_point("pass", -0.9, spec).status == "VERT"
+    assert evaluate_duplexer_point("isolation", -60, spec).status == "ROUGE"
+
+
+def test_final_validation_uses_measured_return_loss() -> None:
+    frequencies, s21 = make_notch()
+    notch = analyze_notch(frequencies, s21)
+    result = final_validation(notch, notch, 80, 78, 1.0, 1.1, True, DriftTracker().result(), True, return_loss_db=20.0)
+    assert result.return_loss is not None and result.return_loss.status == "VERT"
+    assert abs(result.vswr - 1.222) < 0.01

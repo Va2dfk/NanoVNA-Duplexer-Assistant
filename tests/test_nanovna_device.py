@@ -47,3 +47,22 @@ def test_if_bandwidth_sends_divider_not_hz() -> None:
     assert device.set_if_bandwidth(1000) == 1000
     assert device.set_if_bandwidth(10) == 10
     assert sent == ["bandwidth 3", "bandwidth 399"]
+
+
+def test_s11_scan_and_recall() -> None:
+    device = NanoVNADevice()
+    sent: list[str] = []
+
+    def fake_command(command: str, timeout: float) -> list[str]:
+        sent.append(command)
+        if command.startswith("scan"):
+            return [f"{447_000_000 + i * 4_000} 0.1 0.0" for i in range(101)]  # |S11| = 0.1 -> RL 20 dB
+        return []
+
+    device._command = fake_command
+    device._ensure_connected = lambda: None
+    frequencies_mhz, s11_db = device.sweep_s11(447.2, 400, 101)
+    assert sent[:2] == ["scan 447000000 447400000 101 3", "resume"]
+    assert np.allclose(s11_db, -20.0, atol=0.01)
+    device.recall_calibration(2)
+    assert sent[-1] == "recall 2"

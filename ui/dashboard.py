@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QVBoxLayout,
     QWidget,
+    QApplication,
 )
 import pyqtgraph as pg
 import numpy as np
@@ -38,7 +39,7 @@ from nanovna.simulated import SimulatedVNA
 from rf.ai_tuning_assistant import AITuningAssistant
 from rf.coupling_advisor import analyze_coupling
 from rf.duplexer_rules import evaluate_notch
-from rf.calibration import CalibrationManager
+from rf.calibration import CalibrationManager, CalibrationState
 from rf.notch_detector import detect_deepest_notch, detect_local_notches
 from rf.profile_advisor import (
     UnknownDuplexerInput,
@@ -60,11 +61,23 @@ from rf.validation import (
     evaluate_isolation,
     evaluate_return_loss,
     final_validation,
+    evaluate_duplexer_point,
     readiness_message,
     thresholds_from_profile,
 )
 from ui.ai_panel import AIPanel
 from ui.profile_editor import ProfileEditorDialog, add_profile_to_file
+
+
+STATUS_COLORS = {"VERT": "#1f9d55", "JAUNE": "#d99000", "ORANGE": "#f08c00", "ROUGE": "#c92a2a"}
+
+# Role de (frequence basse, frequence haute) selon ce qui est branche: voir _apply_measure_mode.
+MEASURE_ROLES = {
+    "free": (None, None),
+    "high": ("notch", "pass"),
+    "low": ("pass", "notch"),
+    "isolation": ("isolation", "isolation"),
+}
 
 
 class DashboardWindow(QMainWindow):
@@ -81,6 +94,7 @@ class DashboardWindow(QMainWindow):
         self.before_curve: tuple[np.ndarray, np.ndarray] | None = None
         self.after_curve: tuple[np.ndarray, np.ndarray] | None = None
         self.last_validation: FinalValidation | None = None
+        self.last_return_loss_db: float | None = None
         self.ai_assistant = AITuningAssistant()
         self.calibration_manager = CalibrationManager()
         self.software_reference = SoftwareReferenceCalibration()
@@ -177,6 +191,17 @@ class DashboardWindow(QMainWindow):
         self.span_mode_combo.currentIndexChanged.connect(self._apply_span_mode)
         form.addRow("Mode span", self.span_mode_combo)
 
+        self.measure_mode_combo = QComboBox()
+        for label, key in (
+            ("Libre", "free"),
+            ("Cote HIGH (CH0 ANT, CH1 HIGH)", "high"),
+            ("Cote LOW (CH0 ANT, CH1 LOW)", "low"),
+            ("Isolation (CH0 LOW, CH1 HIGH)", "isolation"),
+        ):
+            self.measure_mode_combo.addItem(label, key)
+        self.measure_mode_combo.currentIndexChanged.connect(self._apply_measure_mode)
+        form.insertRow(0, "Mesure", self.measure_mode_combo)
+
         self.start_stop_button = QPushButton("Start simulation")
         self.start_stop_button.setCheckable(True)
         self.start_stop_button.clicked.connect(self._toggle_run)
@@ -190,6 +215,11 @@ class DashboardWindow(QMainWindow):
         controls_layout.addLayout(form, 0, 0)
         controls_layout.addWidget(self.start_stop_button, 0, 1, alignment=Qt.AlignmentFlag.AlignTop)
         controls_layout.addWidget(self.configure_sweep_checkbox, 1, 1, alignment=Qt.AlignmentFlag.AlignTop)
+        self.vswr_checkbox = QCheckBox("Mesurer VSWR sur CH0 (S11)")
+        self.vswr_checkbox.setToolTip(
+            "Ajoute un balayage S11 a chaque mise a jour. Valeur juste seulement apres OPEN/SHORT/LOAD."
+        )
+        controls_layout.addWidget(self.vswr_checkbox, 2, 1, alignment=Qt.AlignmentFlag.AlignTop)
 
         checklist = QGroupBox("Checklist branchement")
         checklist_layout = QVBoxLayout(checklist)
@@ -233,6 +263,10 @@ class DashboardWindow(QMainWindow):
         metrics.addWidget(self._metric_box("Ecart", self.offset_label))
         metrics.addWidget(self._metric_box("Statut", self.status_label))
         metrics.addWidget(self._metric_box("Autres notches", self.other_notches_label))
+        self.low_marker_label = QLabel("--")
+        self.high_marker_label = QLabel("--")
+        metrics.addWidget(self._metric_box("Frequence basse", self.low_marker_label))
+        metrics.addWidget(self._metric_box("Frequence haute", self.high_marker_label))
         metrics.addStretch(1)
 
         self.plot = pg.PlotWidget()
@@ -248,13 +282,22 @@ class DashboardWindow(QMainWindow):
         self.notch_line = pg.InfiniteLine(angle=90, pen=pg.mkPen("#ff4d6d", width=1.5))
         self.plot.addItem(self.target_line)
         self.plot.addItem(self.notch_line)
+        self.low_marker_line = pg.InfiniteLine(angle=90, pen=pg.mkPen("#8ce99a", width=1.2, style=Qt.PenStyle.DotLine))
+        self.high_marker_line = pg.InfiniteLine(angle=90, pen=pg.mkPen("#b197fc", width=1.2, style=Qt.PenStyle.DotLine))
+        self.plot.addItem(self.low_marker_line)
+        self.plot.addItem(self.high_marker_line)
         self.secondary_notch_lines: list[pg.InfiniteLine] = []
 
+        self.measure_instruction_label = QLabel("")
+        self.measure_instruction_label.setWordWrap(True)
+        self.measure_instruction_label.setStyleSheet("font-size: 15px; font-weight: 600; color: #f2c94c;")
         layout.addWidget(controls)
+        layout.addWidget(self.measure_instruction_label)
         layout.addLayout(metrics)
         layout.addWidget(self.message_label)
         layout.addWidget(self.plot, stretch=1)
         self.tabs.addTab(measurement_tab, "Sweep live")
+        self.tabs.addTab(self._scrollable_tab(self._build_nanovna_calibration_tab()), "Calibration NanoVNA")
         self.tabs.addTab(self._scrollable_tab(self._build_calibration_tab()), "Software Reference Calibration")
         self.tabs.addTab(self._scrollable_tab(self._build_validation_tab()), "Validation RF")
         self.ai_panel = AIPanel(self.ai_assistant)
@@ -267,6 +310,189 @@ class DashboardWindow(QMainWindow):
         scroll.setWidget(widget)
         return scroll
 
+    def _build_nanovna_calibration_tab(self) -> QWidget:
+        tab = QWidget()
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(14, 14, 14, 14)
+        layout.setSpacing(12)
+
+        intro = QLabel(
+            "Calibration interne du NanoVNA (OPEN, SHORT, LOAD, ISOLATION, THRU), sur la plage du Sweep live "
+            "(centre / span / points). Reglez d'abord la plage, puis branchez vos cables de mesure: la calibration "
+            "se fait au bout des cables, avec vos adaptateurs."
+        )
+        intro.setWordWrap(True)
+        self.native_cal_range_label = QLabel("--")
+        self.native_cal_progress_label = QLabel("Pas de calibration en cours")
+        self.native_cal_step_label = QLabel("--")
+        self.native_cal_step_label.setStyleSheet("font-size: 24px; font-weight: 800;")
+        self.native_cal_instruction_label = QLabel("Cliquez Demarrer la calibration.")
+        self.native_cal_instruction_label.setWordWrap(True)
+        self.native_cal_instruction_label.setStyleSheet("font-size: 18px;")
+        self.native_cal_status_label = QLabel("--")
+        self.native_cal_status_label.setWordWrap(True)
+        self.native_cal_status_label.setStyleSheet(
+            "font-size: 14px; background: #101820; color: white; padding: 10px; border-radius: 4px;"
+        )
+
+        self.native_cal_start_button = QPushButton("Demarrer la calibration")
+        self.native_cal_capture_button = QPushButton("Capturer cette etape")
+        self.native_cal_skip_button = QPushButton("Passer (etape optionnelle)")
+        self.native_cal_cancel_button = QPushButton("Annuler")
+        self.native_cal_start_button.clicked.connect(self._native_cal_start)
+        self.native_cal_capture_button.clicked.connect(self._native_cal_capture)
+        self.native_cal_skip_button.clicked.connect(self._native_cal_skip)
+        self.native_cal_cancel_button.clicked.connect(self._native_cal_cancel)
+        wizard_buttons = QHBoxLayout()
+        for button in (
+            self.native_cal_start_button,
+            self.native_cal_capture_button,
+            self.native_cal_skip_button,
+            self.native_cal_cancel_button,
+        ):
+            wizard_buttons.addWidget(button)
+
+        self.native_cal_slot_spin = QSpinBox()
+        self.native_cal_slot_spin.setRange(0, 4)
+        save_button = QPushButton("Sauvegarder dans le NanoVNA")
+        recall_button = QPushButton("Rappeler depuis le NanoVNA")
+        save_button.clicked.connect(self._native_cal_save)
+        recall_button.clicked.connect(self._native_cal_recall)
+        slot_row = QHBoxLayout()
+        slot_row.addWidget(QLabel("Memoire"))
+        slot_row.addWidget(self.native_cal_slot_spin)
+        slot_row.addWidget(save_button)
+        slot_row.addWidget(recall_button)
+        slot_row.addStretch(1)
+
+        wizard_box = QGroupBox("Calibration guidee")
+        wizard = QFormLayout(wizard_box)
+        wizard.addRow(intro)
+        wizard.addRow("Plage", self.native_cal_range_label)
+        wizard.addRow("Progression", self.native_cal_progress_label)
+        wizard.addRow("Etape", self.native_cal_step_label)
+        wizard.addRow("A faire", self.native_cal_instruction_label)
+        wizard.addRow(wizard_buttons)
+        wizard.addRow(slot_row)
+        wizard.addRow("Etat", self.native_cal_status_label)
+        layout.addWidget(wizard_box)
+        layout.addStretch(1)
+        self._refresh_native_cal_ui()
+        return tab
+
+    def _planned_sweep_range(self) -> tuple[int, int, int]:
+        center_hz = round(self.center_input.value() * 1_000_000)
+        half_span_hz = round(self.span_input.value() * 1000 / 2)
+        points = min(self.points_input.value(), getattr(self.vna, "max_points", None) or self.points_input.value())
+        return center_hz - half_span_hz, center_hz + half_span_hz, points
+
+    def _native_cal_start(self) -> None:
+        try:
+            if not self.vna.info().connected:
+                self.vna.start()
+            # Le balayage en direct enverrait des commandes entre deux captures: pause pendant la calibration.
+            self.timer.stop()
+            start_hz, stop_hz, points = self._planned_sweep_range()
+            self.calibration_manager.start_calibration(
+                "complete_2_port",
+                start_hz,
+                stop_hz,
+                points,
+                self.cable_input.text(),
+                self.adapter_input.text(),
+                self.calibration_notes_input.text(),
+                device=self.vna,
+            )
+            self.native_cal_status_label.setText("Calibration effacee dans le NanoVNA, plage reglee. Suivez les etapes.")
+        except (VNAError, NotImplementedError) as exc:
+            self.native_cal_status_label.setText(f"Impossible de demarrer: {exc}")
+        self._refresh_native_cal_ui()
+
+    def _native_cal_capture(self) -> None:
+        manager = self.calibration_manager
+        if manager.state.status != "en cours":
+            return
+        step = manager.current_step()
+        errors_before = len(manager.state.errors)
+        self.native_cal_status_label.setText(f"Capture {step.title} en cours...")
+        QApplication.processEvents()
+        manager.capture_current_step(self.vna)
+        if len(manager.state.errors) > errors_before:
+            manager.state.status = "en cours"  # l'etape peut etre recommencee
+            self.native_cal_status_label.setText(f"Erreur {step.title}: {manager.state.errors[-1]}")
+        elif step.key == "done":
+            self.native_cal_status_label.setText("Calibration appliquee. Sauvegardez-la dans une memoire pour la garder.")
+            self._resume_live_sweep()
+        else:
+            manager.next_step()
+            self.native_cal_status_label.setText(f"{step.title} capture.")
+        self._refresh_native_cal_ui()
+
+    def _native_cal_skip(self) -> None:
+        if self.calibration_manager.state.status == "en cours" and self.calibration_manager.current_step().optional:
+            self.calibration_manager.next_step()
+            self._refresh_native_cal_ui()
+
+    def _native_cal_cancel(self) -> None:
+        self.calibration_manager.state = CalibrationState()
+        self.native_cal_status_label.setText(
+            "Calibration annulee. Le NanoVNA est sans calibration: rappelez une memoire pour en retrouver une."
+        )
+        self._resume_live_sweep()
+        self._refresh_native_cal_ui()
+
+    def _native_cal_save(self) -> None:
+        slot = self.native_cal_slot_spin.value()
+        errors_before = len(self.calibration_manager.state.errors)
+        self.calibration_manager.save_to_device(slot, self.vna)
+        if len(self.calibration_manager.state.errors) > errors_before:
+            self.native_cal_status_label.setText(self.calibration_manager.state.errors[-1])
+        else:
+            self.native_cal_status_label.setText(f"Calibration sauvegardee dans la memoire {slot} du NanoVNA.")
+
+    def _native_cal_recall(self) -> None:
+        slot = self.native_cal_slot_spin.value()
+        try:
+            if not self.vna.info().connected:
+                self.vna.start()
+            self.vna.recall_calibration(slot)
+        except (VNAError, NotImplementedError) as exc:
+            self.native_cal_status_label.setText(f"Rappel impossible: {exc}")
+            return
+        state = self.calibration_manager.state
+        state.active, state.status = True, f"rappelee (memoire {slot})"
+        state.completed_at = datetime.now().isoformat(timespec="seconds")
+        state.sweep_signature = ""  # plage inconnue: c'est celle enregistree dans la memoire du NanoVNA
+        self.native_cal_status_label.setText(
+            f"Calibration de la memoire {slot} rappelee. Verifiez la plage sur l'ecran du NanoVNA."
+        )
+        self._refresh_native_cal_ui()
+
+    def _resume_live_sweep(self) -> None:
+        if self.start_stop_button.isChecked():
+            self.timer.start()
+
+    def _refresh_native_cal_ui(self) -> None:
+        manager = self.calibration_manager
+        start_hz, stop_hz, points = self._planned_sweep_range()
+        self.native_cal_range_label.setText(f"{start_hz / 1e6:.3f} - {stop_hz / 1e6:.3f} MHz, {points} points")
+        running = manager.state.status == "en cours"
+        if running:
+            step = manager.current_step()
+            total = len(manager.steps_for_mode(manager.state.calibration_type))
+            self.native_cal_progress_label.setText(f"Etape {manager.state.current_step_index + 1} / {total}")
+            self.native_cal_step_label.setText(f"{step.title}  ({step.port})")
+            self.native_cal_instruction_label.setText(step.instruction + ("  [optionnelle]" if step.optional else ""))
+            self.native_cal_skip_button.setEnabled(step.optional)
+        else:
+            done = f" le {manager.state.completed_at}" if manager.state.active else ""
+            self.native_cal_progress_label.setText(f"Calibration {manager.state.status}{done}")
+            self.native_cal_step_label.setText("--")
+            self.native_cal_instruction_label.setText("Cliquez Demarrer la calibration.")
+            self.native_cal_skip_button.setEnabled(False)
+        self.native_cal_capture_button.setEnabled(running)
+        self.native_cal_cancel_button.setEnabled(running)
+
     def _build_calibration_tab(self) -> QWidget:
         tab = QWidget()
         layout = QVBoxLayout(tab)
@@ -275,17 +501,11 @@ class DashboardWindow(QMainWindow):
 
         setup_box = QGroupBox("Software Reference Calibration")
         setup = QGridLayout(setup_box)
-        self.calibration_mode_selector = QComboBox()
-        self.calibration_mode_selector.addItem("Software Reference Calibration", "software")
-        self.calibration_mode_selector.addItem("Native NanoVNA Calibration (experimental)", "native")
-        self.calibration_mode_selector.currentIndexChanged.connect(self._refresh_calibration_mode_ui)
         self.cable_input = QLineEdit("Cable test")
         self.adapter_input = QLineEdit("Adaptateurs SMA")
         self.calibration_notes_input = QLineEdit("")
         self.reference_enabled_checkbox = QCheckBox("Appliquer correction S21 automatiquement")
         self.reference_enabled_checkbox.setChecked(True)
-        setup.addWidget(QLabel("Mode calibration"), 0, 0)
-        setup.addWidget(self.calibration_mode_selector, 0, 1)
         setup.addWidget(QLabel("Cable"), 0, 2)
         setup.addWidget(self.cable_input, 0, 3)
         setup.addWidget(QLabel("Adaptateurs"), 1, 0)
@@ -313,33 +533,15 @@ class DashboardWindow(QMainWindow):
         self.save_calibration_button = QPushButton("Sauvegarder reference")
         self.load_calibration_button = QPushButton("Charger reference")
         self.clear_reference_button = QPushButton("Desactiver reference")
-        self.detect_native_calibration_button = QPushButton("Tester support natif")
-        self.native_open_button = QPushButton("OPEN natif")
-        self.native_short_button = QPushButton("SHORT natif")
-        self.native_load_button = QPushButton("LOAD natif")
-        self.native_through_button = QPushButton("THROUGH natif")
-        self.native_apply_button = QPushButton("APPLY natif")
         self.measure_calibration_button.clicked.connect(self._capture_reference)
         self.save_calibration_button.clicked.connect(self._save_calibration)
         self.load_calibration_button.clicked.connect(self._load_calibration)
         self.clear_reference_button.clicked.connect(self._clear_reference)
-        self.detect_native_calibration_button.clicked.connect(self._detect_native_calibration)
-        self.native_open_button.clicked.connect(lambda: self._native_capture("open"))
-        self.native_short_button.clicked.connect(lambda: self._native_capture("short"))
-        self.native_load_button.clicked.connect(lambda: self._native_capture("load"))
-        self.native_through_button.clicked.connect(lambda: self._native_capture("through"))
-        self.native_apply_button.clicked.connect(lambda: self._native_capture("apply"))
         for button in (
             self.measure_calibration_button,
             self.save_calibration_button,
             self.load_calibration_button,
             self.clear_reference_button,
-            self.detect_native_calibration_button,
-            self.native_open_button,
-            self.native_short_button,
-            self.native_load_button,
-            self.native_through_button,
-            self.native_apply_button,
         ):
             button_row.addWidget(button)
 
@@ -378,7 +580,7 @@ class DashboardWindow(QMainWindow):
         layout.addLayout(button_row)
         layout.addWidget(debug_box)
         layout.addStretch(1)
-        self._refresh_calibration_mode_ui()
+        self._refresh_calibration_ui()
         return tab
 
     def _build_validation_tab(self) -> QWidget:
@@ -567,6 +769,62 @@ class DashboardWindow(QMainWindow):
         if not path.exists():
             return [{"name": "Profil defaut", "cavities": 4}]
         return json.loads(path.read_text(encoding="utf-8")).get("profiles", [])
+
+    def _marker_frequencies(self) -> tuple[float, float]:
+        return tuple(sorted((self.quick_tx_input.value(), self.quick_rx_input.value())))
+
+    def _apply_measure_mode(self) -> None:
+        mode = self.measure_mode_combo.currentData()
+        low, high = self._marker_frequencies()
+        texts = {
+            "free": "",
+            "high": f"CH0 -> ANT, CH1 -> HIGH, charge 50 ohms sur LOW. HIGH doit couper {low:.3f} MHz et laisser passer {high:.3f} MHz.",
+            "low": f"CH0 -> ANT, CH1 -> LOW, charge 50 ohms sur HIGH. LOW doit couper {high:.3f} MHz et laisser passer {low:.3f} MHz.",
+            "isolation": f"CH0 -> LOW, CH1 -> HIGH, charge 50 ohms sur ANT. Isolation mesuree a {low:.3f} et {high:.3f} MHz.",
+        }
+        hint = " (Frequences TX / RX modifiables dans Validation RF.)" if mode != "free" else ""
+        self.measure_instruction_label.setText(texts[mode] + hint)
+        if mode == "free":
+            return
+        self.target_input.setValue(low if mode in ("high", "isolation") else high)
+        self.center_input.setValue((low + high) / 2)
+        self.span_input.setValue(min(50_000, round((high - low) * 1000 + 3000)))
+        self.configure_sweep_checkbox.setChecked(True)
+        # Le branchement change: la checklist doit etre reconfirmee au prochain demarrage.
+        self.check_ch0_ch1.setChecked(False)
+        self.check_unused_50.setChecked(False)
+
+    def _update_markers(self, frequencies_mhz: np.ndarray, s21_db: np.ndarray) -> None:
+        thresholds = thresholds_from_profile(self.profile_combo.currentData())
+        roles = MEASURE_ROLES[self.measure_mode_combo.currentData()]
+        labels = (self.low_marker_label, self.high_marker_label)
+        lines = (self.low_marker_line, self.high_marker_line)
+        for label, line, frequency, role in zip(labels, lines, self._marker_frequencies(), roles):
+            line.setValue(frequency)
+            color = "#263544"
+            if not frequencies_mhz[0] <= frequency <= frequencies_mhz[-1]:
+                text = f"{frequency:.3f} MHz\nhors plage"
+            else:
+                value_db = float(np.interp(frequency, frequencies_mhz, s21_db))
+                text = f"{frequency:.3f} MHz\n{value_db:.1f} dB"
+                if role:
+                    verdict = evaluate_duplexer_point(role, value_db, thresholds)
+                    text += f" - {verdict.message}"
+                    color = STATUS_COLORS.get(verdict.status, color)
+            label.setText(text)
+            label.setStyleSheet(
+                f"font-size: 15px; font-weight: 700; padding: 6px; border-radius: 4px; background: {color}; color: white;"
+            )
+
+    def _measure_return_loss(self, center_mhz: float, span_khz: int) -> float | None:
+        try:
+            frequencies_mhz, s11_db = self.vna.sweep_s11(center_mhz, span_khz, self.points_input.value())
+        except (VNAError, NotImplementedError) as exc:
+            self.message_label.setText(f"VSWR non mesure: {exc}")
+            return None
+        in_range = [f for f in self._marker_frequencies() if frequencies_mhz[0] <= f <= frequencies_mhz[-1]]
+        values = [float(np.interp(f, frequencies_mhz, s11_db)) for f in in_range] or [float(np.max(s11_db))]
+        return max(0.0, -max(values))  # le pire point: S11 le plus haut = return loss le plus faible
 
     def _apply_if_bandwidth(self) -> None:
         hz = self.if_bandwidth_combo.currentData()
@@ -779,6 +1037,8 @@ class DashboardWindow(QMainWindow):
             return
         self.last_frequencies_mhz = frequencies_mhz
         self.last_s21_db = s21_db
+        self.last_return_loss_db = self._measure_return_loss(center_mhz, span_khz) if self.vswr_checkbox.isChecked() else None
+        self._update_markers(frequencies_mhz, s21_db)
 
         notch = detect_deepest_notch(frequencies_mhz, s21_db)
         notches = detect_local_notches(frequencies_mhz, s21_db)
@@ -853,8 +1113,9 @@ class DashboardWindow(QMainWindow):
             insertion_loss_rx_db=insertion_rx,
             interaction_ok=interaction_ok,
             drift=drift,
-            calibration_confirmed=self.software_reference.state.active,
+            calibration_confirmed=self.software_reference.state.active or self.calibration_manager.state.active,
             thresholds=thresholds,
+            return_loss_db=self.last_return_loss_db,
         )
         self.last_validation = final
         coupling = analyze_coupling(notch_analysis, isolation, insertion_tx)
@@ -871,14 +1132,27 @@ class DashboardWindow(QMainWindow):
         self._set_validation_card("Isolation RX->TX", final.isolation_rx_tx.status, f"{final.isolation_rx_tx.value:.1f} dB\n{final.isolation_rx_tx.message}")
         self._set_validation_card("Insertion loss TX", final.insertion_loss_tx.status, f"{final.insertion_loss_tx.value:.2f} dB\n{final.insertion_loss_tx.message}")
         self._set_validation_card("Insertion loss RX", final.insertion_loss_rx.status, f"{final.insertion_loss_rx.value:.2f} dB\n{final.insertion_loss_rx.message}")
-        self._set_validation_card("VSWR / Return loss", "NON MESURE", "non mesure\n(S11 pas encore disponible)")
+        if final.return_loss is None:
+            self._set_validation_card("VSWR / Return loss", "NON MESURE", "non mesure\n(cocher Mesurer VSWR)")
+        else:
+            self._set_validation_card(
+                "VSWR / Return loss",
+                final.return_loss.status,
+                f"RL {final.return_loss.value:.1f} dB\nVSWR {final.vswr:.2f}:1 (port sur CH0)",
+            )
         self._set_validation_card("Notch width / Q", "VERT" if not notch_analysis.alerts else "JAUNE", f"{notch_analysis.width_khz:.1f} kHz / Q {notch_analysis.q_factor:.0f}")
         self._set_validation_card("Drift thermique", "VERT" if drift.status == "stable" else "JAUNE" if drift.status == "a surveiller" else "ROUGE", f"{drift.total_khz:.2f} kHz\n{drift.per_minute_khz:.2f} kHz/min")
         self._set_validation_card("Interaction cavites", "VERT" if interaction_ok else "JAUNE", "OK" if interaction_ok else ", ".join(interaction_alerts))
         start_hz, stop_hz, points = self._current_sweep_signature()
-        cal_warnings = self.software_reference.validate_sweep(frequencies_mhz)
-        calibration_ok = self.software_reference.state.active and not cal_warnings
-        self._set_validation_card("Calibration", "VERT" if calibration_ok else "JAUNE", "reference active" if calibration_ok else " / ".join(cal_warnings))
+        native = self.calibration_manager.state
+        if native.active:
+            cal_warnings = self.calibration_manager.validate_sweep_range(start_hz, stop_hz, points) if native.sweep_signature else []
+            cal_text = "calibration NanoVNA active"
+        else:
+            cal_warnings = self.software_reference.validate_sweep(frequencies_mhz)
+            cal_text = "reference active"
+        calibration_ok = (native.active or self.software_reference.state.active) and not cal_warnings
+        self._set_validation_card("Calibration", "VERT" if calibration_ok else "JAUNE", cal_text if calibration_ok else " / ".join(cal_warnings))
         final_color = "VERT" if final.readiness_level == "Production Grade" else "JAUNE" if final.readiness_level == "Field Acceptable" else "ORANGE" if final.readiness_level == "Emergency / Temporary" else "ROUGE"
         self._set_validation_card(
             "Resultat final",
@@ -933,11 +1207,10 @@ class DashboardWindow(QMainWindow):
 
     def _set_validation_card(self, key: str, status: str, text: str) -> None:
         label = self.validation_labels[key]
-        colors = {"VERT": "#1f9d55", "JAUNE": "#d99000", "ORANGE": "#f08c00", "ROUGE": "#c92a2a"}
         label.setText(text)
         label.setStyleSheet(
             "font-size: 18px; font-weight: 700; padding: 8px; border-radius: 4px;"
-            f" background: {colors.get(status, '#263544')}; color: white;"
+            f" background: {STATUS_COLORS.get(status, '#263544')}; color: white;"
         )
 
     def _set_simulation_scenario(self, scenario: str) -> None:
@@ -962,84 +1235,11 @@ class DashboardWindow(QMainWindow):
                 int(frequencies_mhz.size),
                 notes=self.calibration_notes_input.text(),
             )
-            self.calibration_manager.state.active = True
             self.calibration_warning_label.setText("Reference S21 capturee avec succes")
         except Exception as exc:
-            self.calibration_manager.state.active = False
             self.calibration_warning_label.setText(f"Erreur capture reference: {exc}")
         self._sync_calibration_confirmed()
         self._refresh_calibration_ui()
-
-    def _refresh_calibration_mode_ui(self) -> None:
-        if not hasattr(self, "calibration_mode_selector"):
-            return
-        native = self.calibration_mode_selector.currentData() == "native"
-        for widget in (
-            self.measure_calibration_button,
-            self.save_calibration_button,
-            self.load_calibration_button,
-            self.clear_reference_button,
-        ):
-            widget.setVisible(not native)
-        for widget in (
-            self.detect_native_calibration_button,
-            self.native_open_button,
-            self.native_short_button,
-            self.native_load_button,
-            self.native_through_button,
-            self.native_apply_button,
-        ):
-            widget.setVisible(native)
-        if native:
-            self.calibration_status_label.setText("NATIVE EXPERIMENTALE")
-            self.calibration_instruction.setText(
-                "Mode experimental: le logiciel tente de piloter la calibration interne du NanoVNA. "
-                "Si le firmware ne supporte pas ces commandes, utilisez Reference logicielle S21."
-            )
-        else:
-            self.calibration_instruction.setText(
-                "Branchez le cable/adaptateurs de reference entre CH0 et CH1, puis cliquez Capture Reference. "
-                "Toutes les mesures S21 suivantes seront corrigees par S21 mesure - S21 reference."
-            )
-            self._refresh_calibration_ui()
-
-    def _detect_native_calibration(self) -> None:
-        if not isinstance(self.vna, NanoVNADevice):
-            self.calibration_warning_label.setText("Mode simulation: calibration native non requise. Utiliser Reference logicielle S21.")
-            return
-        try:
-            supported, message = self.vna.native_calibration_supported()
-        except Exception:
-            supported = False
-            message = "Calibration native non supportee par ce NanoVNA/firmware. Utiliser Reference logicielle S21."
-        if not supported:
-            message = "Calibration native non supportee par ce NanoVNA/firmware. Utiliser Reference logicielle S21."
-        self.calibration_warning_label.setText(message)
-        self._refresh_device_calibration_state()
-
-    def _native_capture(self, action: str) -> None:
-        if not isinstance(self.vna, NanoVNADevice):
-            self.calibration_warning_label.setText("Mode simulation: utilisez Reference logicielle S21.")
-            return
-        try:
-            supported, _ = self.vna.native_calibration_supported()
-            if not supported:
-                self.calibration_warning_label.setText("Calibration native non supportee par ce NanoVNA/firmware. Utiliser Reference logicielle S21.")
-                return
-            if action == "open":
-                self.vna.capture_open()
-            elif action == "short":
-                self.vna.capture_short()
-            elif action == "load":
-                self.vna.capture_load()
-            elif action == "through":
-                self.vna.capture_through()
-            elif action == "apply":
-                self.vna.apply_calibration()
-            self.calibration_warning_label.setText(f"Commande native {action.upper()} envoyee avec succes.")
-        except Exception:
-            self.calibration_warning_label.setText("Calibration native non supportee par ce NanoVNA/firmware. Utiliser Reference logicielle S21.")
-        self._refresh_device_calibration_state()
 
     def _save_calibration(self) -> None:
         path = Path("calibrations") / "latest-reference.json"
@@ -1050,7 +1250,6 @@ class DashboardWindow(QMainWindow):
         path = Path("calibrations") / "latest-reference.json"
         if path.exists():
             self.software_reference.load(path)
-            self.calibration_manager.state.active = self.software_reference.state.active
             self._sync_calibration_confirmed()
             self._refresh_calibration_ui()
         else:
@@ -1058,15 +1257,11 @@ class DashboardWindow(QMainWindow):
 
     def _clear_reference(self) -> None:
         self.software_reference.clear()
-        self.calibration_manager.state.active = False
         self._sync_calibration_confirmed()
         self._refresh_calibration_ui()
 
     def _refresh_calibration_ui(self) -> None:
         if not hasattr(self, "calibration_status_label"):
-            return
-        if hasattr(self, "calibration_mode_selector") and self.calibration_mode_selector.currentData() == "native":
-            self._refresh_device_calibration_state()
             return
         state = self.software_reference.state
         status = "REFERENCE ACTIVE" if state.active else "REFERENCE NON CAPTUREE"

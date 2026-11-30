@@ -109,3 +109,18 @@ def test_software_reference_sweep_warning() -> None:
     reference.capture(frequencies, np.zeros(11), 442_000_000, 442_500_000, 11)
     changed = np.linspace(442.1, 442.6, 11)
     assert "sweep change depuis la reference" in reference.validate_sweep(changed)
+
+
+def test_full_two_port_calibration_with_isolation_skipped() -> None:
+    manager = CalibrationManager()
+    device = FakeCalibrationDevice()
+    manager.start_calibration("complete_2_port", 441_000_000, 449_000_000, 101, "", "", "", device)
+    while manager.current_step().key != "done":
+        if manager.current_step().optional:
+            manager.next_step()
+            continue
+        manager.capture_current_step(device)
+        manager.next_step()
+    manager.capture_current_step(device)
+    assert manager.state.active
+    assert device.calls == ["start:complete_2_port", "open", "short", "load", "through", "apply"]

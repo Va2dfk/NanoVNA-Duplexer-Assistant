@@ -60,6 +60,13 @@ class VNADevice(ABC):
     def info(self) -> VNAInfo:
         raise NotImplementedError
 
+    def sweep_s11(self, center_mhz: float, span_khz: int, points: int = 101) -> tuple[np.ndarray, np.ndarray]:
+        """S11 (CH0) en dB: return loss = -S11."""
+        raise NotImplementedError("Mesure S11 non disponible pour cette source VNA.")
+
+    def recall_calibration(self, slot: int) -> None:
+        raise NotImplementedError("Calibration is not implemented for this VNA device.")
+
     def set_if_bandwidth(self, hz: int) -> int:
         """Applique la bande IF et retourne la valeur reellement appliquee (Hz). Sans effet par defaut."""
         return hz

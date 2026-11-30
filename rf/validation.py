@@ -178,6 +178,22 @@ def return_loss_to_vswr(return_loss_db: float) -> float:
     return (1.0 + gamma) / (1.0 - gamma)
 
 
+def evaluate_duplexer_point(role: str, s21_db: float, thresholds: Thresholds | None = None) -> StatusValue:
+    """Verdict d'une frequence du duplexer selon son role: "notch" (doit couper), "pass" (doit passer)
+    ou "isolation" (entre les ports LOW et HIGH)."""
+    thresholds = thresholds or Thresholds()
+    attenuation_db = max(0.0, -s21_db)
+    if role == "pass":
+        return evaluate_insertion_loss(attenuation_db, thresholds)
+    if role == "isolation":
+        return evaluate_isolation(attenuation_db, thresholds)
+    if attenuation_db >= thresholds.notch_depth_db:
+        return StatusValue(attenuation_db, "VERT", "Coupe OK")
+    if attenuation_db >= thresholds.notch_depth_db - rules.NOTCH_ACCEPTABLE_MARGIN_DB:
+        return StatusValue(attenuation_db, "JAUNE", "Coupe insuffisante")
+    return StatusValue(attenuation_db, "ROUGE", "Coupe tres insuffisante")
+
+
 def evaluate_return_loss(return_loss_db: float) -> StatusValue:
     if return_loss_db >= 20.0:
         return StatusValue(return_loss_db, "VERT", "Return loss excellent")
@@ -260,15 +276,16 @@ def final_validation(
     drift: DriftResult,
     calibration_confirmed: bool,
     thresholds: Thresholds | None = None,
+    return_loss_db: float | None = None,
 ) -> FinalValidation:
     thresholds = thresholds or Thresholds()
     isolation_tx_rx = evaluate_isolation(isolation_tx_rx_db, thresholds)
     isolation_rx_tx = evaluate_isolation(isolation_rx_tx_db, thresholds)
     insertion_tx = evaluate_insertion_loss(insertion_loss_tx_db, thresholds)
     insertion_rx = evaluate_insertion_loss(insertion_loss_rx_db, thresholds)
-    # S11 n'est pas encore mesure par VNADevice: pas de valeur plutot qu'une valeur inventee.
-    return_loss = None
-    vswr = None
+    # Sans mesure S11, pas de valeur plutot qu'une valeur inventee.
+    return_loss = evaluate_return_loss(return_loss_db) if return_loss_db is not None else None
+    vswr = return_loss_to_vswr(return_loss_db) if return_loss_db is not None else None
     notch_tx_ok = abs(notch_tx.depth_db) >= thresholds.notch_depth_db
     notch_rx_ok = abs(notch_rx.depth_db) >= thresholds.notch_depth_db
     readiness_score = calculate_readiness_score(

@@ -21,6 +21,7 @@ ISOLATION_ACCEPTABLE_MARGIN_DB = 10.0  # [min, min + marge) = JAUNE
 ISOLATION_EXCELLENT_DB = 85.0
 INSERTION_LOSS_MAX_DB = 1.5
 INSERTION_LOSS_WARN_MARGIN_DB = 1.0  # (max, max + marge] = JAUNE
+NOTCH_ACCEPTABLE_MARGIN_DB = 10.0  # coupe dans [seuil - marge, seuil) = JAUNE
 
 
 def evaluate_notch(target_mhz: float, notch_mhz: float) -> TuningResult:

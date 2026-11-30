@@ -52,9 +52,9 @@ class CalibrationManager:
 
     def steps_for_mode(self, calibration_type: str) -> list[CalibrationStep]:
         common = [
-            CalibrationStep("open", "OPEN", "Brancher OPEN sur CH0/S11.", "CH0"),
-            CalibrationStep("short", "SHORT", "Brancher SHORT sur CH0/S11.", "CH0"),
-            CalibrationStep("load", "LOAD", "Brancher LOAD 50 ohms sur CH0/S11.", "CH0"),
+            CalibrationStep("open", "OPEN", "Visser le standard OPEN au bout du cable CH0 (rien d'autre branche).", "CH0"),
+            CalibrationStep("short", "SHORT", "Remplacer par le standard SHORT au bout du cable CH0.", "CH0"),
+            CalibrationStep("load", "LOAD", "Remplacer par la charge LOAD 50 ohms au bout du cable CH0.", "CH0"),
         ]
         if calibration_type == "s11":
             return [*common, CalibrationStep("done", "DONE", "Appliquer la calibration S11.", "CH0")]
@@ -63,10 +63,18 @@ class CalibrationManager:
                 CalibrationStep("through", "THROUGH", "Relier CH0 vers CH1 avec le cable de mesure.", "CH0 -> CH1"),
                 CalibrationStep("done", "DONE", "Appliquer la calibration S21/THROUGH.", "CH0 -> CH1"),
             ]
+        # Ordre recommande par le NanoVNA: OPEN, SHORT, LOAD, ISOLATION, THRU, DONE.
         return [
             *common,
-            CalibrationStep("through", "THROUGH", "Relier CH0 vers CH1 avec le cable de mesure.", "CH0 -> CH1"),
-            CalibrationStep("isolation", "ISOLATION", "Laisser CH0 et CH1 termines/separes selon votre procedure.", "CH0 + CH1", optional=True),
+            CalibrationStep(
+                "isolation",
+                "ISOLATION",
+                "Charge 50 ohms au bout du cable CH1 (et une sur CH0 si vous en avez deux). "
+                "Important pour mesurer des notches profonds.",
+                "CH0 + CH1",
+                optional=True,
+            ),
+            CalibrationStep("through", "THROUGH", "Relier les bouts des cables CH0 et CH1 avec l'adaptateur N-N (barrel).", "CH0 -> CH1"),
             CalibrationStep("done", "DONE", "Appliquer la calibration complete 2 ports.", "CH0 + CH1"),
         ]
 

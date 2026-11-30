@@ -85,7 +85,7 @@ class NanoVNADevice(VNADevice):
                 self._command(f"sweep {wanted}", timeout=self.timeout)
             # `sweep` change seulement la plage: un `data 1` lu juste apres melange ancien et nouveau
             # balayage (~2 s pour 101 points). `scan` bloque jusqu'a la fin et renvoie ce balayage.
-            frequencies_hz, s21_data = self._scan_s21(start_hz, stop_hz, points)
+            frequencies_hz, s21_data = self._scan(start_hz, stop_hz, points, outmask=5)
             actual_points = int(s21_data.values.size)
         else:
             s21_data = self._read_s21_with_retry()
@@ -118,10 +118,19 @@ class NanoVNADevice(VNADevice):
         match = re.search(r"\((\d+)\s*Hz\)", " ".join(lines))
         return int(match.group(1)) if match else hz
 
-    def _scan_s21(self, start_hz: int, stop_hz: int, points: int) -> tuple[np.ndarray, SParameterData]:
-        # outmask 5 = frequence (1) + S21 (4): une ligne "freq re im" par point.
+    def sweep_s11(self, center_mhz: float, span_khz: int, points: int = 101) -> tuple[np.ndarray, np.ndarray]:
+        self._ensure_connected()
+        half_span_hz = round(span_khz * 1000 / 2)
+        center_hz = round(center_mhz * 1_000_000)
+        points = min(points, self.max_points or points)
+        frequencies_hz, s11_data = self._scan(center_hz - half_span_hz, center_hz + half_span_hz, points, outmask=3)
+        magnitude = self._normalise_complex_magnitude(s11_data.values)
+        return frequencies_hz / 1_000_000.0, 20.0 * np.log10(magnitude)
+
+    def _scan(self, start_hz: int, stop_hz: int, points: int, outmask: int) -> tuple[np.ndarray, SParameterData]:
+        # outmask: 1 = frequence, 2 = S11 (CH0), 4 = S21 (CH1). 3 ou 5 donnent une ligne "freq re im" par point.
         # Timeout large: a 8-10 Hz de bande IF, un scan de 101 points prend ~13 s.
-        lines = self._command(f"scan {start_hz} {stop_hz} {points} 5", timeout=max(self.timeout, 60.0))
+        lines = self._command(f"scan {start_hz} {stop_hz} {points} {outmask}", timeout=max(self.timeout, 60.0))
         # `scan` laisse le balayage en pause: sans `resume`, l'ecran et `data` restent figes sur ce scan.
         self._command("resume", timeout=self.timeout)
         rows = [
@@ -197,6 +206,9 @@ class NanoVNADevice(VNADevice):
 
     def save_to_device(self, slot: int) -> None:
         self._protocol().save_to_device(slot)
+
+    def recall_calibration(self, slot: int) -> None:
+        self._protocol().recall(slot)
 
     def calibration_debug_log(self) -> list[str]:
         if not self.calibration_protocol:

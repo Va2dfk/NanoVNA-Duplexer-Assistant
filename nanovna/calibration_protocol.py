@@ -66,6 +66,13 @@ class NanoVNACalibrationProtocol:
         self._run(f"save {slot}", timeout=4.0)
         self.state.slot = slot
 
+    def recall(self, slot: int) -> None:
+        if slot < 0 or slot > 4:
+            raise VNAInvalidSweepError("Slot calibration NanoVNA invalide. Utiliser 0 a 4.")
+        self._run(f"recall {slot}", timeout=4.0)
+        self.state.active = True
+        self.state.slot = slot
+
     def read_status(self) -> CalibrationProtocolState:
         try:
             lines = self._run("cal", timeout=2.0, allow_empty=True)
@@ -79,7 +86,8 @@ class NanoVNACalibrationProtocol:
         return self.state
 
     def _capture(self, step: str) -> None:
-        self._run(f"cal {step}", timeout=8.0)
+        # Le NanoVNA repond a la fin du balayage de capture: ~13 s a 10 Hz de bande IF.
+        self._run(f"cal {step}", timeout=60.0)
         if step not in self.state.completed_steps:
             self.state.completed_steps.append(step)
 
